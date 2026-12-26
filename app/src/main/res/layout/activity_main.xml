@@ -227,8 +227,8 @@
             android:layout_marginEnd="16dp"
             android:background="@drawable/menu_background"
             android:orientation="vertical"
-            android:paddingTop="8dp"
-            android:paddingBottom="8dp">
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp">
 
             <!--
                 Разделы меню по утверждённому макету (`design/home-mockup.html`, раздел 02).
@@ -241,7 +241,7 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/panel_button"
                 android:gravity="center_vertical"
-                android:minHeight="@dimen/panel_button"
+                android:minHeight="@dimen/menu_item_height"
                 android:minWidth="@dimen/menu_width"
                 android:paddingStart="24dp"
                 android:paddingEnd="24dp"
@@ -255,7 +255,7 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/panel_button"
                 android:gravity="center_vertical"
-                android:minHeight="@dimen/panel_button"
+                android:minHeight="@dimen/menu_item_height"
                 android:minWidth="@dimen/menu_width"
                 android:paddingStart="24dp"
                 android:paddingEnd="24dp"
@@ -269,7 +269,7 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/panel_button"
                 android:gravity="center_vertical"
-                android:minHeight="@dimen/panel_button"
+                android:minHeight="@dimen/menu_item_height"
                 android:minWidth="@dimen/menu_width"
                 android:paddingStart="24dp"
                 android:paddingEnd="24dp"
@@ -283,7 +283,7 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/panel_button"
                 android:gravity="center_vertical"
-                android:minHeight="@dimen/panel_button"
+                android:minHeight="@dimen/menu_item_height"
                 android:minWidth="@dimen/menu_width"
                 android:paddingStart="24dp"
                 android:paddingEnd="24dp"
@@ -294,8 +294,8 @@
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginTop="8dp"
-                android:layout_marginBottom="8dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
                 android:background="@color/panel_hint"
                 android:alpha="0.3" />
 
@@ -311,7 +311,7 @@
                 android:background="@drawable/panel_button"
                 android:baselineAligned="false"
                 android:gravity="center_vertical"
-                android:minHeight="@dimen/panel_button"
+                android:minHeight="@dimen/menu_item_height"
                 android:minWidth="@dimen/menu_width"
                 android:orientation="horizontal"
                 android:paddingStart="24dp"
@@ -335,11 +335,61 @@
 
             </LinearLayout>
 
+            <!--
+                Speed Mode (ADR-066): быстрый тумблер прямо в меню без перезагрузки
+                текущего фильма, и разовое исключение для сайта, если плеер сломался.
+            -->
+            <LinearLayout
+                android:id="@+id/menuSpeed"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/panel_button"
+                android:baselineAligned="false"
+                android:gravity="center_vertical"
+                android:minHeight="@dimen/menu_item_height"
+                android:minWidth="@dimen/menu_width"
+                android:orientation="horizontal"
+                android:paddingStart="24dp"
+                android:paddingEnd="24dp">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/menu_speed_title"
+                    android:textColor="@color/panel_text"
+                    android:textSize="20sp" />
+
+                <TextView
+                    android:id="@+id/menuSpeedValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="24dp"
+                    android:textColor="@color/panel_hint"
+                    android:textSize="20sp" />
+
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/menuSpeedBypass"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/panel_button"
+                android:gravity="center_vertical"
+                android:minHeight="@dimen/menu_item_height"
+                android:minWidth="@dimen/menu_width"
+                android:paddingStart="24dp"
+                android:paddingEnd="24dp"
+                android:text="@string/menu_speed_bypass"
+                android:textColor="@color/panel_hint"
+                android:textSize="18sp"
+                android:visibility="gone" />
+
             <View
                 android:layout_width="match_parent"
                 android:layout_height="1dp"
-                android:layout_marginTop="8dp"
-                android:layout_marginBottom="8dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="4dp"
                 android:alpha="0.3"
                 android:background="@color/panel_hint" />
 
@@ -362,7 +412,7 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/panel_button"
                 android:gravity="center_vertical"
-                android:minHeight="@dimen/panel_button"
+                android:minHeight="@dimen/menu_item_height"
                 android:minWidth="@dimen/menu_width"
                 android:paddingStart="24dp"
                 android:paddingEnd="24dp"
@@ -376,7 +426,7 @@
                 android:layout_height="wrap_content"
                 android:background="@drawable/panel_button"
                 android:gravity="center_vertical"
-                android:minHeight="@dimen/panel_button"
+                android:minHeight="@dimen/menu_item_height"
                 android:minWidth="@dimen/menu_width"
                 android:paddingStart="24dp"
                 android:paddingEnd="24dp"

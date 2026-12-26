@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
@@ -320,14 +321,18 @@ class MainActivity : Activity(), ScreenHost {
         inflated.menuAbout.setOnClickListener { screens?.showAbout() }
         inflated.menuDonate.setOnClickListener { screens?.showDonate() }
         inflated.menuSearch.setOnClickListener { cycleEngine() }
+        inflated.menuSpeed.setOnClickListener { toggleSpeedMode() }
+        inflated.menuSpeedBypass.setOnClickListener { toggleSpeedBypass() }
         // Выход (B-87). Без подтверждения - причина у пункта в разметке.
         inflated.menuExit.setOnClickListener { finish() }
 
         engine = Settings.searchEngine(this)
+        SpeedMode.sync(this)
         val store = Storage(this)
         storage = store
         screens = LocalScreens(this, store, this)
         markSelectedEngine()
+        syncSpeedUi()
         updatePanel()
 
         // Обновление по воздуху (ADR-051). Спрашивает не чаще раза в сутки и молчит,
@@ -427,6 +432,8 @@ class MainActivity : Activity(), ScreenHost {
      */
     override fun onPreferencesChanged() {
         webView?.applyPreferences(this)
+        SpeedMode.sync(this)
+        syncSpeedUi()
     }
 
     /**
@@ -915,6 +922,7 @@ class MainActivity : Activity(), ScreenHost {
         // UNKNOWN в это условие попадает намеренно: чужой документ - тоже уход
         // с нашего экрана.
         if (parseAddress(web?.url).kind != AddressKind.LOCAL) screens?.leftLocalPages()
+        cursor?.suppressMoveHover = SpeedMode.isActiveForHost(currentSiteHost())
         updateHomeButton(binding)
         updateBookmarkButton(binding)
         updateAddress()
@@ -1702,6 +1710,7 @@ class MainActivity : Activity(), ScreenHost {
         // с живой клавиатурой означало бы ввод в страницу, которую подложка объявила
         // недоступной.
         closeInput()
+        syncSpeedUi()
         panel?.menuScrim?.visibility = View.VISIBLE
     }
 
@@ -1732,6 +1741,65 @@ class MainActivity : Activity(), ScreenHost {
                 SearchEngine.YANDEX -> R.string.search_yandex
             }
         )
+    }
+
+    /**
+     * Переключение Speed Mode прямо из меню (ADR-066).
+     *
+     * Текущую страницу намеренно не перезагружает: если человек уже смотрит фильм,
+     * обрывать воспроизведение нельзя. Меню остаётся открытым, как при смене поисковика.
+     */
+    private fun toggleSpeedMode() {
+        val next = !Settings.isOn(this, Toggle.SPEED_MODE)
+        Settings.setOn(this, Toggle.SPEED_MODE, next)
+        SpeedMode.sync(this)
+        syncSpeedUi()
+        if (currentSiteHost() != null) {
+            showQuietNotice(getString(if (next) R.string.speed_on_notice else R.string.speed_off_notice))
+        }
+    }
+
+    /**
+     * Снять или вернуть Speed Mode для текущего хоста на эту сессию и переоткрыть страницу.
+     *
+     * Идёт через [BrowserWebViewClient.load], а не `WebView.reload`, чтобы не повторять
+     * POST-отправку формы и сохранить все проверки схемы.
+     */
+    private fun toggleSpeedBypass() {
+        val web = webView ?: return
+        val url = web.url ?: return
+        val host = currentSiteHost() ?: return
+        SpeedMode.toggleBypass(host)
+        hideMenu()
+        syncSpeedUi()
+        client?.load(web, url)
+    }
+
+    private fun syncSpeedUi() {
+        val on = SpeedMode.isEnabled()
+        val host = currentSiteHost()
+        cursor?.suppressMoveHover = SpeedMode.isActiveForHost(host)
+        panel?.menuSpeedValue?.setText(if (on) R.string.menu_speed_on else R.string.menu_speed_off)
+        val bypassView = panel?.menuSpeedBypass ?: return
+        if (on && host != null) {
+            bypassView.setText(
+                if (SpeedMode.isHostBypassed(host)) {
+                    R.string.menu_speed_restore
+                } else {
+                    R.string.menu_speed_bypass
+                }
+            )
+            bypassView.visibility = View.VISIBLE
+        } else {
+            bypassView.visibility = View.GONE
+        }
+    }
+
+    /** ASCII-хост открытого сайта (совпадает с `WebResourceRequest.url.host`), или `null`. */
+    private fun currentSiteHost(): String? {
+        val url = webView?.url ?: return null
+        if (!parseAddress(url).kind.isSite) return null
+        return Uri.parse(url).host
     }
 
     /**

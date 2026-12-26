@@ -192,6 +192,12 @@ internal class CursorController(
     private var lastHoverNanos = 0L
 
     /**
+     * Пропускать промежуточные наведения во время движения курсора (ADR-066, Speed Mode).
+     * Финальное наведение по остановке и клики остаются без изменений.
+     */
+    var suppressMoveHover = false
+
+    /**
      * Границы области страницы с собственной прокруткой под курсором и стороны, в которые
      * ей ещё есть куда ехать (`B-93`). Пусто - под курсором такой области нет, или ответ
      * ещё не пришёл, или пользователь выключил это в настройках.
@@ -735,7 +741,8 @@ internal class CursorController(
         // вызовами остаётся 16.7 мс даже там, где половина кадров рисуется по 18 мс
         // (`Missed Vsync` ноль). А защищать оказалось нечего: постоянный интервал сам
         // даёт под нагрузкой 20.7 события в секунду против 24.8 в покое.
-        if (speed <= HOVER_MAX_SPEED_DP * density &&
+        if (!suppressMoveHover &&
+            speed <= HOVER_MAX_SPEED_DP * density &&
             frameTimeNanos - lastHoverNanos >= HOVER_INTERVAL_NANOS
         ) {
             lastHoverNanos = frameTimeNanos

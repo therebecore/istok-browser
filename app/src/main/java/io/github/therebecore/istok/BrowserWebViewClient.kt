@@ -163,11 +163,13 @@ internal class BrowserWebViewClient(
         // Поля прежней страницы больше нет, а вместе с ней устарело и соединение ввода:
         // без этого символы уходили бы в документ, которого на экране уже не осталось.
         (view as? BrowserWebView)?.releaseConnection()
+        SpeedMode.onMainFrameUrl(url)
         onLoadStarted()
         onNavigation()
     }
 
     override fun onPageFinished(view: WebView, url: String) {
+        SpeedMode.injectCssIfNeeded(view, url)
         onNavigation()
         onVisited()
     }
@@ -189,6 +191,8 @@ internal class BrowserWebViewClient(
 
     override fun onPageCommitVisible(view: WebView, url: String) {
         committedUrl = url
+        SpeedMode.onMainFrameUrl(url)
+        SpeedMode.injectCssIfNeeded(view, url)
     }
 
     /**
@@ -297,8 +301,8 @@ internal class BrowserWebViewClient(
 
         if (!request.isForMainFrame) {
             return when (scheme) {
-                "https" -> false
-                "http" -> !isHttpAllowed(url)
+                "https" -> SpeedMode.shouldBlockNavigation(url, isForMainFrame = false)
+                "http" -> !isHttpAllowed(url) || SpeedMode.shouldBlockNavigation(url, isForMainFrame = false)
                 "about" -> false
                 else -> true
             }
@@ -312,6 +316,14 @@ internal class BrowserWebViewClient(
         // Любая другая навигация обесценивает висящее подтверждение: пользователь ушёл
         // с нашего экрана, и старое намерение больше не подтверждается этим кликом.
         pending = null
+
+        // Рекламные редиректы и попандеры главного фрейма в Speed Mode (ADR-066):
+        // отсекаются до показа экрана http и до разрушения текущей страницы.
+        if ((scheme == "http" || scheme == "https") &&
+            SpeedMode.shouldBlockNavigation(url, isForMainFrame = true)
+        ) {
+            return true
+        }
 
         // Ссылка в домашнюю сеть - тот же случай, что и набранный адрес (ADR-061).
         if ((scheme == "http" || scheme == "https") &&
@@ -364,13 +376,14 @@ internal class BrowserWebViewClient(
         view: WebView,
         request: WebResourceRequest,
     ): WebResourceResponse? {
-        if (!request.isForMainFrame) return null
+        if (!request.isForMainFrame) return SpeedMode.interceptSubresource(request.url)
 
         val url = request.url
         // Единственное место, где точно видно адрес главного фрейма и видно его раньше
         // сетевого запроса. Нужен он ошибке сертификата: та про фрейм ничего не знает,
         // а показывать экран поверх работающей страницы из-за стороннего счётчика нельзя.
         mainFrameUrl = url
+        SpeedMode.onMainFrameHost(url.host)
 
         // Требование C-5, вторая линия и единственная надёжная. `Uri.parse` и парсер
         // Chromium расходятся: строку без `//` после схемы (`https:sberbank.ru@203.0.113.5/`)

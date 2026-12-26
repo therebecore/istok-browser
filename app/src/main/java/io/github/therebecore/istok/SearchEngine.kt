@@ -92,6 +92,7 @@ internal enum class Toggle(
         onLabel = R.string.set_start_on, offLabel = R.string.set_start_off,
     ),
     LISTS("lists", true, R.string.set_lists, R.string.set_lists_hint),
+    SPEED_MODE("speed_mode", false, R.string.set_speed, R.string.set_speed_hint),
 }
 
 /**
