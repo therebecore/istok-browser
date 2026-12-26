@@ -153,7 +153,17 @@ internal class CursorController(
     /** Битовая маска нажатых направлений: см. константы `DIR_*`. */
     private var pressed = 0
 
-    /** Скорости заданы в dp; множитель нужен на каждом кадре, поэтому снят один раз. */
+    /** Последнее нажатое направление - для мгновенного сброса разгона при смене стороны. */
+    private var lastDir = 0
+
+    /** Направление и остаток времени плавного доводчика короткого нажатия (ADR-068). */
+    private var tapDir = 0
+    private var tapRemainingNanos = 0L
+
+    /** Ширина экрана в пикселях: скорости задаются долей ширины, а не через DPI. */
+    private var screenWidthPx = FALLBACK_WIDTH_PX
+
+    /** Плотность нужна только для отступов прокрутки в dp; скорость от неё не зависит. */
     private val density = cursor.resources.displayMetrics.density
 
     private val choreographer = Choreographer.getInstance()
@@ -258,6 +268,12 @@ internal class CursorController(
     fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                // Клик OK мгновенно гасит остаток короткого доводчика, чтобы курсор не
+                // съехал с кнопки в момент нажатия.
+                if (pressed == 0) {
+                    tapRemainingNanos = 0L
+                    tapDir = 0
+                }
                 // Первое нажатие после того, как курсор пропал, только возвращает его:
                 // куда именно пришёлся бы клик, пользователь в этот момент не видит.
                 okBlind = !visible
@@ -308,38 +324,38 @@ internal class CursorController(
                 // Автоповтор шлёт ACTION_DOWN десятки раз в секунду, а show() каждый раз
                 // ходит в очередь Handler снимать отложенное скрытие. Достаточно первого:
                 // пока клавишу держат, скрывать курсор всё равно нечему.
+                val fresh = !running
+                val reversed = isDirectionReset(direction)
                 if (event.repeatCount == 0) {
                     show()
-                    // Новое нажатие - новый вопрос странице: что под курсором сейчас
-                    // (`B-93`). Прошлый ответ выбрасывается сразу: страница могла
-                    // смениться, уехать или закрыть свой список, а пользоваться
-                    // устаревшими границами - значит упереть курсор в пустоту.
-                    //
-                    // Но «новое нажатие» здесь - то же самое, что для разгона: жест
-                    // считается новым, только когда цикл кадров уже снят. Часть пультов
-                    // переводит удержание в серию коротких нажатий по 30-40 мс (см.
-                    // [RELEASE_GRACE_NANOS]), и сброс на каждом из них обнулял пробу
-                    // раньше, чем ей хватало [TRY_WINDOW_NANOS]: на таком пульте `B-107`
-                    // не срабатывал ни разу, ни за какое время удержания. Внутри серии
-                    // ответ обновит повторный опрос из [scrollPage] - не позже 330 мс.
-                    if (!running) askScroller()
+                    if (fresh) askScroller()
                 }
+                if (fresh || reversed) {
+                    heldNanos = 0L
+                    if (pressed == 0) {
+                        tapRemainingNanos = MIN_TAP_NANOS
+                        tapDir = direction
+                    } else {
+                        tapRemainingNanos = 0L
+                        tapDir = 0
+                    }
+                }
+                lastDir = direction
                 pressed = pressed or direction
-                releaseAtNanos = 0
+                releaseAtNanos = 0L
                 start()
             }
 
             KeyEvent.ACTION_UP -> {
                 pressed = pressed and direction.inv()
                 if (pressed == 0) {
-                    // Цикл кадров НЕ снимается сразу: он живёт ещё [RELEASE_GRACE_NANOS]
-                    // и всё это время не двигает курсор, но продолжает считать удержание.
-                    // Иначе автоповтор, приходящий серией нажатий с отпусканиями, рвал бы
-                    // разгон тридцать раз в секунду - см. [RELEASE_GRACE_NANOS].
+                    // Цикл кадров живёт ещё [RELEASE_GRACE_NANOS] для склейки автоповтора
+                    // у пультов с паузами между нажатиями, но курсор в выбеге не движется
+                    // и разгон не растёт (ADR-068).
                     releaseAtNanos = System.nanoTime() + RELEASE_GRACE_NANOS
-                    // Курсор встал: дослать точную позицию, иначе последнее, что знает
-                    // страница о курсоре, - место на кадр раньше остановки.
-                    sendHover()
+                    // Если короткий тычок ещё доводится до [MIN_TAP_NANOS], точное наведение
+                    // уйдёт в момент его реальной остановки в [doFrame]; иначе - прямо сейчас.
+                    if (tapRemainingNanos <= 0L) sendHover()
                     scheduleHide()
                 }
             }
@@ -695,7 +711,11 @@ internal class CursorController(
 
     private fun stopFrames() {
         pressed = 0
-        releaseAtNanos = 0
+        lastDir = 0
+        tapDir = 0
+        tapRemainingNanos = 0L
+        heldNanos = 0L
+        releaseAtNanos = 0L
         // Палец отрывается здесь, а не по отпусканию стрелки: удержание приходит серией
         // нажатий с отпусканиями по 30-40 мс (см. [RELEASE_GRACE_NANOS]), и отрыв на
         // каждом из них рвал бы протяжку на куски короче порога распознавания жеста -
@@ -712,54 +732,76 @@ internal class CursorController(
 
         val deltaNanos = (frameTimeNanos - lastFrameNanos).coerceIn(0L, MAX_FRAME_NANOS)
         lastFrameNanos = frameTimeNanos
-        heldNanos += deltaNanos
 
-        // Выбег после отпускания: курсор стоит, разгон продолжает считаться. Кончился
-        // выбег - цикл снимается, и следующее нажатие начнётся со стартовой скорости.
-        if (pressed == 0) {
-            if (frameTimeNanos >= releaseAtNanos) {
-                stopFrames()
-                return
+        if (pressed != 0) {
+            // Разгон растёт только пока клавиша реально зажата, а не в паузах выбега.
+            heldNanos += deltaNanos
+            if (tapRemainingNanos > 0L) {
+                tapRemainingNanos = (tapRemainingNanos - deltaNanos).coerceAtLeast(0L)
+            }
+
+            val speed = speed()
+            move(pressed, speed * deltaNanos / NANOS_IN_SECOND)
+
+            if (!suppressMoveHover &&
+                speed <= HOVER_MAX_SPEED_FRACTION * screenWidthPx &&
+                frameTimeNanos - lastHoverNanos >= HOVER_INTERVAL_NANOS
+            ) {
+                lastHoverNanos = frameTimeNanos
+                sendHover()
+            }
+
+            choreographer.postFrameCallback(this)
+            return
+        }
+
+        // Ультракороткое нажатие (< 70 мс, типично для ИК/CEC-пультов): плавно доводим
+        // курсор на стартовой скорости до гарантированного хода (~1% ширины экрана)
+        // за несколько кадров без телепортации и без проглатывания нажатия (ADR-068).
+        if (tapRemainingNanos > 0L && tapDir != 0) {
+            val stepNanos = minOf(deltaNanos, tapRemainingNanos)
+            tapRemainingNanos -= stepNanos
+            val baseSpeed = SPEED_START_FRACTION * screenWidthPx
+            move(tapDir, baseSpeed * stepNanos / NANOS_IN_SECOND)
+            if (tapRemainingNanos == 0L) {
+                tapDir = 0
+                sendHover()
             }
             choreographer.postFrameCallback(this)
             return
         }
 
-        val speed = speed()
-        move(speed * deltaNanos / NANOS_IN_SECOND)
-
-        // Hover стоит дорого и потому идёт не на каждом кадре и не на любой скорости.
-        // Замер `gfxinfo framestats`: одно такое событие добавляет 3.3-4.5 мс записи
-        // display list WebView - движок ищет элемент под указателем и перерисовывается.
-        // Пока курсор летит через экран, подсветка пролетающих ссылок не нужна никому:
-        // пользователь смотрит, куда едет. На медленном ходу hover идёт, и ещё один
-        // досылается по остановке - именно он делает `:hover` верным.
-        //
-        // Интервал постоянный, и это проверено (`B-14`, шаг 4 Этапа 8): прореживание
-        // по времени кадра пробовали и отклонили замером. Сигнала «система не успевает»
-        // у Choreographer для этого нет - он зовёт нас каждый vsync, и промежуток между
-        // вызовами остаётся 16.7 мс даже там, где половина кадров рисуется по 18 мс
-        // (`Missed Vsync` ноль). А защищать оказалось нечего: постоянный интервал сам
-        // даёт под нагрузкой 20.7 события в секунду против 24.8 в покое.
-        if (!suppressMoveHover &&
-            speed <= HOVER_MAX_SPEED_DP * density &&
-            frameTimeNanos - lastHoverNanos >= HOVER_INTERVAL_NANOS
-        ) {
-            lastHoverNanos = frameTimeNanos
-            sendHover()
+        // Выбег после отпускания: курсор стоит, разгон заморожен. Кончился выбег -
+        // цикл снимается, и следующее нажатие начнётся со стартовой скорости.
+        if (frameTimeNanos >= releaseAtNanos) {
+            stopFrames()
+            return
         }
-
         choreographer.postFrameCallback(this)
     }
 
+    /**
+     * Сброс разгона при смене направления (ADR-068):
+     * - если в паузе нажата другая стрелка (исправление перелёта), разгон уходит в ноль;
+     * - если на лету нажата противоположная ось (влево при зажатом вправо), тоже в ноль.
+     * Добавление перпендикулярной оси при удержании (диагональ) разгон сохраняет.
+     */
+    private fun isDirectionReset(direction: Int): Boolean {
+        if (pressed == 0) return lastDir != 0 && direction != lastDir
+        return (direction == DIR_LEFT && pressed and DIR_RIGHT != 0) ||
+            (direction == DIR_RIGHT && pressed and DIR_LEFT != 0) ||
+            (direction == DIR_UP && pressed and DIR_DOWN != 0) ||
+            (direction == DIR_DOWN && pressed and DIR_UP != 0)
+    }
+
     /** [distance] - на сколько пикселей курсор едет прямо сейчас: за кадр или за шаг. */
-    private fun move(distance: Float) {
+    private fun move(dirMask: Int, distance: Float) {
         var dx = 0f
         var dy = 0f
-        if (pressed and DIR_LEFT != 0) dx -= 1f
-        if (pressed and DIR_RIGHT != 0) dx += 1f
-        if (pressed and DIR_UP != 0) dy -= 1f
-        if (pressed and DIR_DOWN != 0) dy += 1f
+        if (dirMask and DIR_LEFT != 0) dx -= 1f
+        if (dirMask and DIR_RIGHT != 0) dx += 1f
+        if (dirMask and DIR_UP != 0) dy -= 1f
+        if (dirMask and DIR_DOWN != 0) dy += 1f
 
         // Нажаты две оси сразу: без этого по диагонали курсор шёл бы в 1.41 раза быстрее.
         if (dx != 0f && dy != 0f) {
@@ -1015,38 +1057,27 @@ internal class CursorController(
     }
 
     /**
-     * Скорость хода: прямой разгон от [SPEED_START_DP] до [SPEED_MAX_DP] за [RAMP_SECONDS].
-     *
-     * Ход идёт **с первого кадра нажатия**, без порога и без дискретного шага. Порог
-     * и шаг были пробованы (`B-92`, первый заход) и пользователь забраковал их сразу:
-     * курсор, который на короткое нажатие телепортируется на постоянные 16dp, читается
-     * не как точность, а как крупная сетка - «пиксель 10 см, двигается как уёбан».
-     * Плавность здесь важнее предсказуемости расстояния: движение обязано быть
-     * непрерывным, как у мыши.
-     *
-     * Разгон **прямой, а не кривой** `p * p`: кривая держала первые доли секунды почти
-     * на стартовой скорости, и это и есть та «непредсказуемость», с которой пользователь
-     * пришёл, - расстояние за одинаковое на ощупь нажатие менялось нелинейно.
+     * Скорость хода в пикселях в секунду (ADR-068):
+     * - задаётся долей ширины экрана [screenWidthPx], чтобы на 720p, 1080p, 4K и
+     *   приставках с нестандартным DPI курсор вёл себя одинаково;
+     * - первые [HOLD_PLATEAU_SECONDS] идёт ровная точная скорость [SPEED_START_FRACTION]
+     *   для прицеливания по мелким кнопкам плеера;
+     * - дальше плавная S-кривая smoothstep `u^2 * (3 - 2u)` до [SPEED_MAX_FRACTION]
+     *   за [RAMP_SECONDS] (нулевой рывок на входе и выходе, без баллистического разгона).
      */
-    private fun speed(): Float {
-        val p = (heldNanos / NANOS_IN_SECOND / RAMP_SECONDS).coerceAtMost(1f)
-        return (SPEED_START_DP + (SPEED_MAX_DP - SPEED_START_DP) * p) * density
-    }
+    private fun speed(): Float = speedFraction(heldNanos) * screenWidthPx
 
     private fun start() {
         if (running) return
         running = true
-        // Разгон обнуляется здесь, и это единственное место. Сюда попадают только те
-        // нажатия, у которых цикл кадров уже снят, - то есть после паузы длиннее
-        // [RELEASE_GRACE_NANOS]. Серия автоповтора внутрь не попадает: цикл в её паузах
-        // жив, и `start()` выходит по первой строке.
-        heldNanos = 0
+        heldNanos = 0L
         lastFrameNanos = System.nanoTime()
         choreographer.postFrameCallback(this)
     }
 
     private fun onAreaChanged(width: Int, height: Int) {
         if (width == 0 || height == 0) return
+        screenWidthPx = width.toFloat()
         if (!placed) {
             placed = true
             setPosition(width / 2f, height / 2f)
@@ -1072,55 +1103,65 @@ internal class CursorController(
         onMoved.at(x, y)
     }
 
-    private companion object {
+    internal companion object {
         const val DIR_LEFT = 1
         const val DIR_RIGHT = 2
         const val DIR_UP = 4
         const val DIR_DOWN = 8
 
-        /**
-         * Скорость в первый момент нажатия. Она же определяет, на сколько сдвинется
-         * курсор от короткого тычка: 250 dp/с - это около 25dp за обычное нажатие
-         * в 100 мс, то есть половина строки меню.
-         */
-        const val SPEED_START_DP = 250f
+        /** Запасная ширина экрана до первого layout (1080p). */
+        const val FALLBACK_WIDTH_PX = 1920f
 
         /**
-         * Скорость после разгона. Ширина экрана телевизора - около 960dp: на этих числах
-         * она проходится примерно за секунду при требовании ADR-005 в полторы.
-         *
-         * Было 1400 за 0.7 секунды - пользователь назвал это «ультра быстрым», и он прав:
-         * экран пролетал целиком быстрее, чем человек успевает решить, где остановиться.
-         * Целились в «плавно, но быстро»: разгон длиннее, потолок ниже, к максимуму
-         * скорость подходит мягко, а не рывком.
+         * Стартовая скорость точного прицеливания: 14% ширины экрана в секунду
+         * (~135 dp/с на стандартном 1080p xhdpi, вдвое спокойнее прежних 250 dp/с).
          */
-        const val SPEED_MAX_DP = 950f
-        const val RAMP_SECONDS = 0.8f
+        const val SPEED_START_FRACTION = 0.14f
 
         /**
-         * Сколько цикл кадров живёт после отпускания последней клавиши, не двигая курсор,
-         * но продолжая считать удержание.
-         *
-         * Нужен потому, что **удержание приходит не всегда одним нажатием**: и окно
-         * эмулятора, и часть пультов переводят автоповтор в серию коротких нажатий
-         * с отпусканиями по 30-40 мс. Без выбега каждое такое отпускание обнуляло разгон,
-         * и получалось ровно то, на что жаловался пользователь: держишь стрелку вниз -
-         * скорость не растёт, а падает (на каждом обрыве терялось ещё и время между
-         * кадрами), а добавишь вбок - едет быстро, потому что серии двух клавиш
-         * перекрываются и ноль нажатых не наступает.
-         *
-         * 80 мс - это вдвое больше паузы автоповтора и заметно меньше паузы между
-         * человеческими тычками (125 мс и больше даже при быстром нажимании). Поэтому
-         * серия склеивается в удержание, а тычки остаются отдельными и каждый начинается
-         * со [SPEED_START_DP].
-         *
-         * Курсор при этом встаёт **мгновенно**: во время выбега нажатых направлений нет,
-         * и двигать его нечему. Выбег стоит нескольких пустых кадров.
+         * Максимальная крейсерская скорость: 72% ширины экрана в секунду
+         * (~690 dp/с на 1080p вместо 950 dp/с). Экран пересекается за ~1.85 с,
+         * при этом перелёт при отпускании ИК-пульта заметно меньше.
          */
-        const val RELEASE_GRACE_NANOS = 80_000_000L
+        const val SPEED_MAX_FRACTION = 0.72f
+
+        /**
+         * Начальная полка постоянной скорости (160 мс): короткие и средние подправки
+         * идут на ровной скорости без внезапного рывка ускорения.
+         */
+        const val HOLD_PLATEAU_SECONDS = 0.16f
+
+        /** Длительность плавного S-разгона (smoothstep) после полки. */
+        const val RAMP_SECONDS = 0.84f
+
+        /**
+         * Гарантированная длительность плавного хода при ультракоротком нажатии (70 мс,
+         * ~4 кадра при 60 Гц, ~1% ширины экрана = ~19 px на 1080p). Выравнивает ИК-,
+         * CEC- и Bluetooth-пульты без дискретного прыжка и без доката на длинных зажатиях.
+         */
+        const val MIN_TAP_NANOS = 70_000_000L
+
+        /**
+         * Окно склейки автоповтора (55 мс): достаточно для пультов с паузой 30-40 мс
+         * между повторами, но коротко для человеческих двойных нажатий, чтобы они
+         * не накапливали разгон.
+         */
+        const val RELEASE_GRACE_NANOS = 55_000_000L
 
         const val DIAGONAL = 0.707f
         const val NANOS_IN_SECOND = 1_000_000_000f
+
+        /**
+         * Доля ширины экрана в секунду для заданного времени удержания (ADR-068).
+         * Вынесена в чистую функцию для прямой проверки математики.
+         */
+        internal fun speedFraction(heldNanos: Long): Float {
+            val t = heldNanos / NANOS_IN_SECOND
+            if (t <= HOLD_PLATEAU_SECONDS) return SPEED_START_FRACTION
+            val u = ((t - HOLD_PLATEAU_SECONDS) / RAMP_SECONDS).coerceIn(0f, 1f)
+            val smooth = u * u * (3f - 2f * u)
+            return SPEED_START_FRACTION + (SPEED_MAX_FRACTION - SPEED_START_FRACTION) * smooth
+        }
 
         /**
          * Как часто можно переспрашивать страницу про список под курсором (`B-93`).
@@ -1156,11 +1197,10 @@ internal class CursorController(
         const val HOVER_INTERVAL_NANOS = 50_000_000L
 
         /**
-         * Скорость, выше которой hover не отправляется вовсе. Достигается примерно
-         * через 0.2 с удержания - то есть подсветка работает при точном наведении
-         * и не работает на быстром ходу через экран.
+         * Порог скорости (доля ширины экрана в секунду), выше которого hover
+         * не отправляется, пока курсор летит через экран.
          */
-        const val HOVER_MAX_SPEED_DP = 500f
+        const val HOVER_MAX_SPEED_FRACTION = 0.45f
 
         /** Сколько курсор ждёт нажатия, прежде чем убраться с экрана. */
         const val IDLE_HIDE_MS = 5_000L
@@ -1177,9 +1217,10 @@ internal class CursorController(
         const val HOLD_LIMIT_MS = 3_000L
 
         /**
-         * Ограничение шага на кадр. Если система задержала кадры (сборка мусора, загрузка
-         * тяжёлой страницы), курсор не должен прыгать через полэкрана - лучше отстать.
+         * Ограничение шага на кадр (40 мс вместо прежних 100 мс, ADR-068): на тяжёлой
+         * странице подвисание кадра в момент отпускания не даёт курсору улететь вперёд
+         * одним большим скачком.
          */
-        const val MAX_FRAME_NANOS = 100_000_000L
+        const val MAX_FRAME_NANOS = 40_000_000L
     }
 }
