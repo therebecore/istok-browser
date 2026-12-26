@@ -486,7 +486,7 @@ internal class BrowserWebViewClient(
         if (url.host == CMD_FAVORITE || url.host == CMD_REMOVE || url.host == CMD_MOVE ||
             url.host == CMD_CLEAR || url.host == CMD_SET || url.host == CMD_WIPE ||
             url.host == CMD_PIN || url.host == CMD_MARK || url.host == CMD_CHECK_UPDATE ||
-            url.host == CMD_LANG
+            url.host == CMD_LANG || url.host == CMD_CURSOR
         ) {
             onCommand(url.host!!, url.pathSegments)
             return

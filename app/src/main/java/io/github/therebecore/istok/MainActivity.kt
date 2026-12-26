@@ -327,6 +327,7 @@ class MainActivity : Activity(), ScreenHost {
         inflated.menuExit.setOnClickListener { finish() }
 
         engine = Settings.searchEngine(this)
+        cursor?.speedScale = Settings.cursorSpeed(this).factor
         SpeedMode.sync(this)
         val store = Storage(this)
         storage = store
@@ -432,6 +433,7 @@ class MainActivity : Activity(), ScreenHost {
      */
     override fun onPreferencesChanged() {
         webView?.applyPreferences(this)
+        cursor?.speedScale = Settings.cursorSpeed(this).factor
         SpeedMode.sync(this) { msgRes ->
             runOnUiThread { if (!isDestroyed) showQuietNotice(getString(msgRes)) }
         }

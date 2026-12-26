@@ -94,6 +94,11 @@
     <string name="set_speed_hint">Режет рекламу и попандеры, упрощает эффекты и наведение курсора</string>
     <string name="set_adguard">Фильтр AdGuard DNS</string>
     <string name="set_adguard_hint">Скачивает список AdGuard DNS и режет рекламу на сайтах</string>
+    <string name="set_cursor_speed">Скорость курсора</string>
+    <string name="set_cursor_speed_hint">Подстройка отклика курсора под ваш телевизор и пульт</string>
+    <string name="cursor_calm">Спокойная</string>
+    <string name="cursor_normal">Обычная</string>
+    <string name="cursor_fast">Быстрая</string>
 
     <!-- Язык интерфейса (ADR-058) -->
     <string name="set_lang">Язык</string>

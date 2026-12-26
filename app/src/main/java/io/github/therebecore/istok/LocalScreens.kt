@@ -390,6 +390,9 @@ internal class LocalScreens(
     private fun nextLanguage(current: Language): Language =
         Language.entries[(current.ordinal + 1) % Language.entries.size]
 
+    private fun nextCursorSpeed(current: CursorSpeed): CursorSpeed =
+        CursorSpeed.entries[(current.ordinal + 1) % CursorSpeed.entries.size]
+
     /**
      * Экран настроек (Этап 7, ADR-028). Строки собираются перебором [Toggle]: там же,
      * где ключ и умолчание, лежат и подписи, поэтому новая настройка не требует правок
@@ -413,6 +416,13 @@ internal class LocalScreens(
             value = str(language.label),
             href = "$INTERNAL_SCHEME://$CMD_LANG/$key/${nextLanguage(language).tag}",
         )
+        val cursorSpeed = Settings.cursorSpeed(context)
+        val cursorRow = SettingRow(
+            label = str(R.string.set_cursor_speed),
+            hint = str(R.string.set_cursor_speed_hint),
+            value = str(cursorSpeed.label),
+            href = "$INTERNAL_SCHEME://$CMD_CURSOR/$key/${nextCursorSpeed(cursorSpeed).id}",
+        )
         val rows = listOf(languageRow) + Toggle.entries.filter { it != Toggle.UPDATES }.map { toggle ->
             val on = Settings.isOn(context, toggle)
             SettingRow(
@@ -421,7 +431,7 @@ internal class LocalScreens(
                 value = str(if (on) toggle.onLabel else toggle.offLabel),
                 href = "$INTERNAL_SCHEME://$CMD_SET/$key/${toggle.key}",
             )
-        }
+        } + listOf(cursorRow)
         val wipe = SettingRow(
             label = str(R.string.set_wipe),
             hint = str(R.string.set_wipe_hint),
@@ -632,6 +642,15 @@ internal class LocalScreens(
             if (language == Settings.language(context)) return
             Settings.setLanguage(context, language)
             host.restartForLanguage()
+            return
+        }
+
+        if (command == CMD_CURSOR) {
+            val wanted = segments.getOrNull(1).orEmpty()
+            val speed = CursorSpeed.entries.firstOrNull { it.id == wanted } ?: return
+            Settings.setCursorSpeed(context, speed)
+            host.onPreferencesChanged()
+            showSettings()
             return
         }
 

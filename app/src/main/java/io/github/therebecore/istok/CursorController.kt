@@ -163,6 +163,9 @@ internal class CursorController(
     /** Ширина экрана в пикселях: скорости задаются долей ширины, а не через DPI. */
     private var screenWidthPx = FALLBACK_WIDTH_PX
 
+    /** Пользовательский множитель скорости курсора из настроек (ADR-068). */
+    var speedScale = 1f
+
     /** Плотность нужна только для отступов прокрутки в dp; скорость от неё не зависит. */
     private val density = cursor.resources.displayMetrics.density
 
@@ -761,7 +764,7 @@ internal class CursorController(
         if (tapRemainingNanos > 0L && tapDir != 0) {
             val stepNanos = minOf(deltaNanos, tapRemainingNanos)
             tapRemainingNanos -= stepNanos
-            val baseSpeed = SPEED_START_FRACTION * screenWidthPx
+            val baseSpeed = SPEED_START_FRACTION * screenWidthPx * speedScale
             move(tapDir, baseSpeed * stepNanos / NANOS_IN_SECOND)
             if (tapRemainingNanos == 0L) {
                 tapDir = 0
@@ -1065,7 +1068,7 @@ internal class CursorController(
      * - дальше плавная S-кривая smoothstep `u^2 * (3 - 2u)` до [SPEED_MAX_FRACTION]
      *   за [RAMP_SECONDS] (нулевой рывок на входе и выходе, без баллистического разгона).
      */
-    private fun speed(): Float = speedFraction(heldNanos) * screenWidthPx
+    private fun speed(): Float = speedFraction(heldNanos) * screenWidthPx * speedScale
 
     private fun start() {
         if (running) return
@@ -1113,26 +1116,25 @@ internal class CursorController(
         const val FALLBACK_WIDTH_PX = 1920f
 
         /**
-         * Стартовая скорость точного прицеливания: 14% ширины экрана в секунду
-         * (~135 dp/с на стандартном 1080p xhdpi, вдвое спокойнее прежних 250 dp/с).
+         * Стартовая скорость точного прицеливания: 19% ширины экрана в секунду
+         * (~182 dp/с на стандартном 1080p xhdpi - живее 0.14 и спокойнее прежних 250 dp/с).
          */
-        const val SPEED_START_FRACTION = 0.14f
+        const val SPEED_START_FRACTION = 0.19f
 
         /**
-         * Максимальная крейсерская скорость: 72% ширины экрана в секунду
-         * (~690 dp/с на 1080p вместо 950 dp/с). Экран пересекается за ~1.85 с,
-         * при этом перелёт при отпускании ИК-пульта заметно меньше.
+         * Максимальная крейсерская скорость: 76% ширины экрана в секунду
+         * (~730 dp/с на 1080p вместо 950 dp/с). Экран пересекается за ~1.62 с.
          */
-        const val SPEED_MAX_FRACTION = 0.72f
+        const val SPEED_MAX_FRACTION = 0.76f
 
         /**
-         * Начальная полка постоянной скорости (160 мс): короткие и средние подправки
-         * идут на ровной скорости без внезапного рывка ускорения.
+         * Начальная полка постоянной скорости (80 мс): держит ровными короткие тычки,
+         * но удержание начинает разгоняться сразу без ощущения "тупого" старта.
          */
-        const val HOLD_PLATEAU_SECONDS = 0.16f
+        const val HOLD_PLATEAU_SECONDS = 0.08f
 
-        /** Длительность плавного S-разгона (smoothstep) после полки. */
-        const val RAMP_SECONDS = 0.84f
+        /** Длительность плавного разгона после полки. */
+        const val RAMP_SECONDS = 0.72f
 
         /**
          * Гарантированная длительность плавного хода при ультракоротком нажатии (70 мс,
@@ -1159,8 +1161,10 @@ internal class CursorController(
             val t = heldNanos / NANOS_IN_SECOND
             if (t <= HOLD_PLATEAU_SECONDS) return SPEED_START_FRACTION
             val u = ((t - HOLD_PLATEAU_SECONDS) / RAMP_SECONDS).coerceIn(0f, 1f)
-            val smooth = u * u * (3f - 2f * u)
-            return SPEED_START_FRACTION + (SPEED_MAX_FRACTION - SPEED_START_FRACTION) * smooth
+            // Смесь 35% линейного старта и 65% smoothstep: отзывчивый подхват сразу
+            // после короткой полки и мягкий выход на крейсерскую скорость без рывка.
+            val curve = 0.35f * u + 0.65f * (u * u * (3f - 2f * u))
+            return SPEED_START_FRACTION + (SPEED_MAX_FRACTION - SPEED_START_FRACTION) * curve
         }
 
         /**

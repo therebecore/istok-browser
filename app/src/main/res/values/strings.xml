@@ -109,6 +109,11 @@
     <string name="set_speed_hint">Blocks ads and popups, trims heavy page effects and pointer hover</string>
     <string name="set_adguard">AdGuard DNS filter</string>
     <string name="set_adguard_hint">Downloads the AdGuard DNS list and blocks ads on sites</string>
+    <string name="set_cursor_speed">Pointer speed</string>
+    <string name="set_cursor_speed_hint">Adjusts pointer responsiveness to your TV and remote</string>
+    <string name="cursor_calm">Calm</string>
+    <string name="cursor_normal">Normal</string>
+    <string name="cursor_fast">Fast</string>
 
     <!-- Язык интерфейса (ADR-058). Названия языков непереводимы: язык в списке
          называют на нём самом, иначе тот, кому список и нужен, своего не найдёт. -->

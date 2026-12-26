@@ -43,6 +43,16 @@ internal enum class Language(val tag: String, val label: Int) {
 }
 
 /**
+ * Уровень скорости курсора (ADR-068). Значений три, переключается по кругу одной
+ * строкой в настройках, как язык - без ползунков и лишних экранов.
+ */
+internal enum class CursorSpeed(val id: String, val factor: Float, val label: Int) {
+    CALM("calm", 0.8f, R.string.cursor_calm),
+    NORMAL("normal", 1.0f, R.string.cursor_normal),
+    FAST("fast", 1.25f, R.string.cursor_fast),
+}
+
+/**
  * Настройки-выключатели (Этап 7). Все они булевы, поэтому лежат одной таблицей:
  * ключ на диске и значение по умолчанию объявлены рядом, в одном месте на весь браузер.
  *
@@ -155,6 +165,15 @@ internal object Settings {
         prefs(context).edit().putString(KEY_SEARCH, engine.id).apply()
     }
 
+    fun cursorSpeed(context: Context): CursorSpeed {
+        val saved = prefs(context).getString(KEY_CURSOR_SPEED, null)
+        return CursorSpeed.entries.firstOrNull { it.id == saved } ?: CursorSpeed.NORMAL
+    }
+
+    fun setCursorSpeed(context: Context, speed: CursorSpeed) {
+        prefs(context).edit().putString(KEY_CURSOR_SPEED, speed.id).apply()
+    }
+
     /**
      * Последний посещённый сайт для полосы внизу домашней страницы (ADR-025). Лежит
      * здесь, а не в логе истории, именно потому, что нужен **на старте**: ради одной
@@ -233,6 +252,7 @@ internal object Settings {
     private const val KEY_FORMAT = "format_version"
     private const val KEY_UPDATE_CHECK = "update_checked_at"
     private const val KEY_SEARCH = "search_engine"
+    private const val KEY_CURSOR_SPEED = "cursor_speed"
     private const val KEY_LANGUAGE = "language"
     private const val KEY_LAST_URL = "last_url"
     private const val KEY_LAST_TITLE = "last_title"
