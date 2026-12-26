@@ -93,6 +93,7 @@ internal enum class Toggle(
     ),
     LISTS("lists", true, R.string.set_lists, R.string.set_lists_hint),
     SPEED_MODE("speed_mode", false, R.string.set_speed, R.string.set_speed_hint),
+    ADGUARD_DNS("adguard_dns", false, R.string.set_adguard, R.string.set_adguard_hint),
 }
 
 /**

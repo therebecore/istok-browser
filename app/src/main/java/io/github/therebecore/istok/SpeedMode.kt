@@ -7,33 +7,69 @@ import android.webkit.ServiceWorkerController
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.BufferedReader
 import java.io.ByteArrayInputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.net.URL
 import java.util.Arrays
 import java.util.concurrent.CopyOnWriteArraySet
+import javax.net.ssl.HttpsURLConnection
 
 /**
- * Ускорение тяжёлых сайтов и кинопорталов на слабых ТВ (ADR-066).
+ * Ускорение тяжёлых сайтов и фильтрация рекламы на слабых ТВ (ADR-066, ADR-067).
  *
- * Объединяет три независимые меры под одним переключателем [Toggle.SPEED_MODE]:
- * 1. Отсечение рекламных, трекерных и попандер-доменов по локальной таблице 64-битных
- *    хешей FNV-1a (`res/raw/speed_hosts.bin`, собрана из StevenBlack/hosts под MIT
- *    и дополнена частыми рекламными сетями СНГ). Работает в `shouldInterceptRequest`,
- *    `ServiceWorkerClient` и на редиректах-попандерах в `shouldOverrideUrlLoading`.
- * 2. Отключение промежуточных событий наведения при движении курсора - см.
- *    [CursorController.suppressMoveHover]; точное наведение по остановке сохраняется.
- * 3. Безопасный CSS для снятия дорогих эффектов GPU (`backdrop-filter`, тени, длинные
- *    анимации) без скрытия элементов и без поломки `transitionend`/`animationend`.
+ * Два независимых выключателя с общим движком проверки доменов и общим сессионным
+ * исключением по хосту (`bypassedHosts`):
+ * - [Toggle.SPEED_MODE] (ADR-066): встроенная таблица 49 436 хешей (`res/raw/speed_hosts.bin`),
+ *   подавление промежуточных наведений курсора (`CursorController.suppressMoveHover`)
+ *   и безопасный GPU-CSS на настоящих веб-страницах.
+ * - [Toggle.ADGUARD_DNS] (ADR-067): загружаемый по требованию фильтр AdGuard DNS
+ *   (`AdGuardSDNSFilter`), потоково компилируемый в локальный бинарник 64-битных
+ *   хешей (`filesDir/adguard_hosts.bin`) с поддержкой исключений `@@||domain^`.
  *
- * Когда режим выключен (умолчание), таблица не загружается вовсе - ноль байт в памяти
- * и ноль времени на старте. Исключения для сайтов со сломанным плеером живут только
- * в памяти процесса (`bypassedHosts`) и исчезают при выключении режима или выходе.
+ * Когда оба режима выключены (умолчание), таблицы не читаются и не занимают RAM,
+ * сетевых запросов не делается.
  */
 internal object SpeedMode {
 
     private const val FNV_OFFSET = -3750763034362895579L // 0xcbf29ce484222325
     private const val FNV_PRIME = 1099511628211L         // 0x100000001b3
 
+    private const val ADGUARD_URL =
+        "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"
+    private const val ADGUARD_FILE = "adguard_hosts.bin"
+    private const val ADGUARD_MAGIC = 0x49414731 // "IAG1"
+    private const val ADGUARD_MAX_BYTES = 12L * 1024L * 1024L
+    private const val ADGUARD_TIMEOUT_MS = 15_000
+    private const val ADGUARD_REFRESH_MS = 7L * 24L * 60L * 60L * 1000L
+
     private val EMPTY_BYTES = ByteArray(0)
+
+    /**
+     * Защищённые хосты, которые не должен блокировать ни один внешний фильтр:
+     * обновления браузера, капчи, ключевые видеопотоки и лицензии плееров.
+     */
+    private val SAFELIST_HOSTS = arrayOf(
+        "github.com",
+        "githubusercontent.com",
+        "entitlements.jwplayer.com",
+        "smartlock.google.com",
+        "113vod-adaptive.akamaized.net",
+        "challenges.cloudflare.com",
+        "hcaptcha.com",
+        "recaptcha.net",
+        "googlevideo.com",
+        "ytimg.com",
+        "duckduckgo.com",
+        "ya.ru",
+    )
 
     /**
      * Универсальный CSS для разгрузки слабого GPU на страницах каталогов.
@@ -53,12 +89,21 @@ internal object SpeedMode {
             "transition-duration:0.001ms!important;}';" +
             "(document.head||document.documentElement).appendChild(s);}catch(e){}})()"
 
-    @Volatile
-    private var enabled = false
+    internal class AdguardTable(val block: LongArray, val allow: LongArray)
 
-    /** Отсортированная таблица знаковых 64-битных хешей. После публикации не меняется. */
+    @Volatile
+    private var speedEnabled = false
+
+    @Volatile
+    private var adguardEnabled = false
+
+    /** Отсортированная встроенная таблица Speed Mode. После публикации не меняется. */
     @Volatile
     private var hashes: LongArray? = null
+
+    /** Отсортированные таблицы AdGuard DNS Filter (блок + исключения). */
+    @Volatile
+    private var adguardTable: AdguardTable? = null
 
     /** Нормализованный хост текущей открытой страницы - для проверки исключений с IO-потока. */
     @Volatile
@@ -70,34 +115,53 @@ internal object SpeedMode {
     @Volatile
     private var swInstalled = false
 
+    @Volatile
+    private var adguardDownloading = false
+
     private val bypassedHosts = CopyOnWriteArraySet<String>()
     private val loadLock = Any()
+    private val adguardLock = Any()
 
-    fun isEnabled(): Boolean = enabled
+    fun isSpeedEnabled(): Boolean = speedEnabled
+
+    fun isAdguardEnabled(): Boolean = adguardEnabled
+
+    fun isAnyFilterEnabled(): Boolean = speedEnabled || adguardEnabled
 
     /**
-     * Привести состояние в соответствие с настройкой [Toggle.SPEED_MODE].
+     * Привести состояние в соответствие с [Toggle.SPEED_MODE] и [Toggle.ADGUARD_DNS].
      *
-     * Вызывается на старте и при переключении из меню или настроек. Чтение бинарной
-     * таблицы никогда не происходит на главном потоке: при включении запускается
-     * одноразовый фоновый поток, а если запрос придёт раньше, его догрузит сам
-     * сетевой поток WebView в [interceptSubresource].
+     * Чтение таблиц и загрузка фильтра никогда не происходят на главном потоке.
+     * [onNotice] вызывается только при явном скачивании фильтра (например, при первом
+     * включении тумблера в настройках), и может прийти с фонового потока.
      */
-    fun sync(context: Context) {
+    fun sync(context: Context, onNotice: ((Int) -> Unit)? = null) {
         val app = context.applicationContext
         appContext = app
-        val on = Settings.isOn(app, Toggle.SPEED_MODE)
-        enabled = on
-        if (!on) {
+        val speedOn = Settings.isOn(app, Toggle.SPEED_MODE)
+        val adguardOn = Settings.isOn(app, Toggle.ADGUARD_DNS)
+        speedEnabled = speedOn
+        adguardEnabled = adguardOn
+
+        if (!speedOn && !adguardOn) {
             bypassedHosts.clear()
+            adguardTable = null
             return
         }
+        if (!adguardOn) {
+            adguardTable = null
+        }
+
         installServiceWorkerFilter()
-        if (hashes == null) {
-            Thread({ ensureLoaded() }, "istok-speed-hosts").apply {
+
+        if (speedOn && hashes == null) {
+            Thread({ ensureSpeedLoaded() }, "istok-speed-hosts").apply {
                 isDaemon = true
                 start()
             }
+        }
+        if (adguardOn) {
+            startAdguardSync(app, onNotice)
         }
     }
 
@@ -119,15 +183,16 @@ internal object SpeedMode {
         return h in bypassedHosts
     }
 
-    fun isActiveForHost(host: String?): Boolean {
-        if (!enabled) return false
+    /** Активен ли именно Speed Mode (hover и GPU-CSS) для данного хоста. */
+    fun isSpeedActiveForHost(host: String?): Boolean {
+        if (!speedEnabled) return false
         val h = normalizeHost(host)
         return h == null || h !in bypassedHosts
     }
 
     /**
-     * Временно отключить или вернуть Speed Mode для хоста на эту сессию.
-     * Возвращает `true`, если хост добавлен в исключения (ускорение снято).
+     * Временно отключить или вернуть фильтрацию для хоста на эту сессию.
+     * Возвращает `true`, если хост добавлен в исключения.
      */
     fun toggleBypass(host: String?): Boolean {
         val h = normalizeHost(host) ?: return false
@@ -143,31 +208,30 @@ internal object SpeedMode {
     /**
      * Перехват подресурсов и рекламных iframe в сетевом потоке WebView и Service Worker.
      *
-     * На выключенном режиме стоит ровно одно чтение volatile-поля. На горячем пути
-     * совпадение по хосту и родительским меткам выполняется без выделения строк.
+     * При выключенных режимах стоит два чтения volatile-полей. Совпадение по хосту
+     * и родительским меткам идёт без выделения строк.
      */
     fun interceptSubresource(uri: Uri): WebResourceResponse? {
-        if (!enabled) return null
+        if (!speedEnabled && !adguardEnabled) return null
         val main = currentMainHost
         if (main != null && main in bypassedHosts) return null
         if (!isHttpScheme(uri.scheme)) return null
         val host = uri.host ?: return null
         if (main != null && equalsNormalizedHost(host, main)) return null
 
-        val table = hashes ?: ensureLoaded() ?: return null
-        if (!isBlockedHost(host, table)) return null
+        if (!isDomainBlocked(host, allowDiskLoad = true)) return null
         return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(EMPTY_BYTES))
     }
 
     /**
      * Защита от рекламных редиректов и попандеров в `shouldOverrideUrlLoading`.
      *
-     * Вызывается на главном потоке, поэтому таблицу с диска не читает - берёт только
-     * уже загруженный снимок. Главный фрейм блокируется лишь при уходе с уже открытой
-     * страницы на чужой рекламный домен (адресная строка и закладки сюда не попадают).
+     * Вызывается на главном потоке, поэтому диск не читает - берёт только загруженные
+     * снимки. Главный фрейм блокируется лишь при уходе с открытой страницы на чужой
+     * рекламный домен (адресная строка и закладки сюда не попадают).
      */
     fun shouldBlockNavigation(uri: Uri, isForMainFrame: Boolean): Boolean {
-        if (!enabled) return false
+        if (!speedEnabled && !adguardEnabled) return false
         val main = currentMainHost
         if (main != null && main in bypassedHosts) return false
         if (!isHttpScheme(uri.scheme)) return false
@@ -178,18 +242,17 @@ internal object SpeedMode {
             return false
         }
 
-        val table = hashes ?: return false
-        return isBlockedHost(host, table)
+        return isDomainBlocked(host, allowDiskLoad = false)
     }
 
     /**
-     * Вставить безопасный CSS на настоящей веб-странице.
+     * Вставить безопасный CSS на настоящей веб-странице (только при активном Speed Mode).
      *
      * На локальных страницах браузера (`about:blank`, `data:`) JavaScript не запускается
      * никогда - это инвариант безопасности B-5/H-8.
      */
     fun injectCssIfNeeded(view: WebView, url: String?) {
-        if (!enabled) return
+        if (!speedEnabled) return
         if (url == null || !isHttpUrl(url)) return
         if (!view.settings.javaScriptEnabled) return
         val host = Uri.parse(url).host
@@ -197,11 +260,27 @@ internal object SpeedMode {
         view.evaluateJavascript(CSS_INJECT_JS, null)
     }
 
+    private fun isDomainBlocked(host: String, allowDiskLoad: Boolean): Boolean {
+        if (adguardEnabled) {
+            val ag = adguardTable ?: if (allowDiskLoad) ensureAdguardFromDisk() else null
+            if (ag != null) {
+                if (isBlockedHost(host, ag.allow)) return false
+                if (isBlockedHost(host, ag.block)) return true
+            }
+        }
+        if (speedEnabled) {
+            val table = hashes ?: if (allowDiskLoad) ensureSpeedLoaded() else null
+            if (table != null && isBlockedHost(host, table)) return true
+        }
+        return false
+    }
+
     /**
      * Проверка домена и всех его родительских меток в отсортированной таблице хешей.
      * Ноль аллокаций: `subads.doubleclick.net` -> `doubleclick.net`, голый TLD не сверяется.
      */
     internal fun isBlockedHost(host: String, table: LongArray): Boolean {
+        if (table.isEmpty()) return false
         var end = host.length
         while (end > 0 && host[end - 1] == '.') end--
         var start = 0
@@ -227,6 +306,230 @@ internal object SpeedMode {
         return h
     }
 
+    /**
+     * Потоковый разбор фильтра AdGuard DNS (`||domain^` и `@@||domain^`) без удержания
+     * строк в памяти. Все числа кладутся прямо в примитивные `LongArray`, сортируются
+     * и очищаются от дубликатов на месте.
+     */
+    internal fun parseAdguardFilter(reader: BufferedReader): AdguardTable {
+        var blockBuf = LongArray(65_536)
+        var blockCount = 0
+        var allowBuf = LongArray(256)
+        var allowCount = 0
+
+        for (safe in SAFELIST_HOSTS) {
+            if (allowCount == allowBuf.size) allowBuf = allowBuf.copyOf(allowBuf.size * 2)
+            allowBuf[allowCount++] = fnv1a64LowerAscii(safe)
+        }
+
+        while (true) {
+            val raw = reader.readLine() ?: break
+            val line = raw.trim()
+            if (line.isEmpty() || line[0] == '!' || line[0] == '#') continue
+            if (line.contains("badfilter", ignoreCase = true)) continue
+
+            val isAllow = line.startsWith("@@||")
+            val start = when {
+                isAllow -> 4
+                line.startsWith("||") -> 2
+                else -> continue
+            }
+
+            var end = start
+            while (end < line.length) {
+                val ch = line[end]
+                if (ch == '^' || ch == '$' || ch == '|') break
+                end++
+            }
+            if (end <= start) continue
+
+            // Принимаем только чистые доменные правила (`^`, `^|`, `^$important`, `$important`
+            // или конец строки). Правила с путём (`/`) и шаблонами (`*`) пропускаем.
+            if (end < line.length) {
+                val tailStart = if (line[end] == '^') end + 1 else end
+                if (tailStart < line.length) {
+                    val tail = line.substring(tailStart)
+                    if (tail != "|" && tail != "\$important") continue
+                }
+            }
+
+            if (!isValidHostSlice(line, start, end)) continue
+            val hash = fnv1a64LowerAscii(line, start, end)
+
+            if (isAllow) {
+                if (allowCount == allowBuf.size) allowBuf = allowBuf.copyOf(allowBuf.size * 2)
+                allowBuf[allowCount++] = hash
+            } else {
+                if (blockCount == blockBuf.size) blockBuf = blockBuf.copyOf(blockBuf.size * 2)
+                blockBuf[blockCount++] = hash
+            }
+        }
+
+        return AdguardTable(
+            block = sortAndDedupe(blockBuf, blockCount),
+            allow = sortAndDedupe(allowBuf, allowCount),
+        )
+    }
+
+    private fun isValidHostSlice(s: String, start: Int, end: Int): Boolean {
+        if (s[start] == '.' || s[end - 1] == '.') return false
+        var hasDot = false
+        var prevDot = false
+        for (i in start until end) {
+            val c = s[i]
+            val ok = (c in 'a'..'z') || (c in 'A'..'Z') || (c in '0'..'9') || c == '-' || c == '.'
+            if (!ok) return false
+            if (c == '.') {
+                if (prevDot) return false
+                hasDot = true
+                prevDot = true
+            } else {
+                prevDot = false
+            }
+        }
+        return hasDot
+    }
+
+    private fun sortAndDedupe(buf: LongArray, count: Int): LongArray {
+        if (count == 0) return LongArray(0)
+        Arrays.sort(buf, 0, count)
+        var out = 1
+        for (i in 1 until count) {
+            if (buf[i] != buf[i - 1]) buf[out++] = buf[i]
+        }
+        return buf.copyOf(out)
+    }
+
+    private fun startAdguardSync(app: Context, onNotice: ((Int) -> Unit)?) {
+        val file = File(app.filesDir, ADGUARD_FILE)
+        val exists = file.isFile && file.length() >= 12L
+        val stale = !exists || (System.currentTimeMillis() - file.lastModified() >= ADGUARD_REFRESH_MS)
+
+        if (exists && adguardTable == null) {
+            Thread({ ensureAdguardFromDisk() }, "istok-adguard-load").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        if (!stale || adguardDownloading) return
+
+        synchronized(adguardLock) {
+            if (adguardDownloading) return
+            adguardDownloading = true
+        }
+        if (!exists) onNotice?.invoke(R.string.adguard_loading)
+
+        Thread({
+            try {
+                val parsed = downloadAdguardFilter()
+                writeAdguardFile(file, parsed)
+                if (adguardEnabled) adguardTable = parsed
+                if (!exists) onNotice?.invoke(R.string.adguard_ready)
+            } catch (_: Exception) {
+                if (!exists) onNotice?.invoke(R.string.adguard_failed)
+            } finally {
+                adguardDownloading = false
+            }
+        }, "istok-adguard-dl").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun downloadAdguardFilter(): AdguardTable {
+        val connection = URL(ADGUARD_URL).openConnection() as? HttpsURLConnection
+            ?: throw IOException()
+        connection.connectTimeout = ADGUARD_TIMEOUT_MS
+        connection.readTimeout = ADGUARD_TIMEOUT_MS
+        connection.useCaches = false
+        try {
+            if (connection.responseCode != 200) throw IOException()
+            if (!connection.url.protocol.equals("https", ignoreCase = true)) throw IOException()
+            val limited = LimitedInputStream(connection.inputStream, ADGUARD_MAX_BYTES)
+            return BufferedReader(InputStreamReader(limited, Charsets.UTF_8)).use { reader ->
+                parseAdguardFilter(reader)
+            }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun writeAdguardFile(target: File, table: AdguardTable) {
+        val tmp = File(target.parentFile, "$ADGUARD_FILE.tmp")
+        try {
+            DataOutputStream(BufferedOutputStream(tmp.outputStream(), 16 * 1024)).use { out ->
+                out.writeInt(ADGUARD_MAGIC)
+                out.writeInt(table.block.size)
+                out.writeInt(table.allow.size)
+                for (h in table.block) out.writeLong(h)
+                for (h in table.allow) out.writeLong(h)
+            }
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                if (!tmp.renameTo(target)) throw IOException()
+            }
+        } catch (e: Exception) {
+            tmp.delete()
+            throw e
+        }
+    }
+
+    private fun ensureAdguardFromDisk(): AdguardTable? {
+        adguardTable?.let { return it }
+        synchronized(adguardLock) {
+            adguardTable?.let { return it }
+            val ctx = appContext ?: return null
+            val file = File(ctx.filesDir, ADGUARD_FILE)
+            if (!file.isFile) return null
+            val loaded = try {
+                readAdguardFile(file)
+            } catch (_: Exception) {
+                file.delete()
+                return null
+            }
+            if (adguardEnabled) adguardTable = loaded
+            return loaded
+        }
+    }
+
+    private fun readAdguardFile(file: File): AdguardTable {
+        DataInputStream(BufferedInputStream(file.inputStream(), 16 * 1024)).use { input ->
+            if (input.readInt() != ADGUARD_MAGIC) throw IOException()
+            val blockCount = input.readInt()
+            val allowCount = input.readInt()
+            if (blockCount < 0 || allowCount < 0 || blockCount > 1_000_000 || allowCount > 100_000) {
+                throw IOException()
+            }
+            val block = LongArray(blockCount) { input.readLong() }
+            val allow = LongArray(allowCount) { input.readLong() }
+            return AdguardTable(block, allow)
+        }
+    }
+
+    private class LimitedInputStream(
+        private val delegate: InputStream,
+        private val limit: Long,
+    ) : InputStream() {
+        private var readSoFar = 0L
+
+        override fun read(): Int {
+            val v = delegate.read()
+            if (v >= 0 && ++readSoFar > limit) throw IOException()
+            return v
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            val n = delegate.read(b, off, len)
+            if (n > 0) {
+                readSoFar += n
+                if (readSoFar > limit) throw IOException()
+            }
+            return n
+        }
+
+        override fun close() = delegate.close()
+    }
+
     private fun installServiceWorkerFilter() {
         if (swInstalled) return
         swInstalled = true
@@ -244,7 +547,7 @@ internal object SpeedMode {
         }
     }
 
-    private fun ensureLoaded(): LongArray? {
+    private fun ensureSpeedLoaded(): LongArray? {
         hashes?.let { return it }
         synchronized(loadLock) {
             hashes?.let { return it }

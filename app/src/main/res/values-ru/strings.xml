@@ -40,10 +40,13 @@
     <string name="menu_search_title">Поиск</string>
     <string name="menu_speed_on">Вкл</string>
     <string name="menu_speed_off">Выкл</string>
-    <string name="menu_speed_bypass">Без Speed Mode</string>
-    <string name="menu_speed_restore">Вернуть Speed Mode</string>
+    <string name="menu_speed_bypass">Без фильтров здесь</string>
+    <string name="menu_speed_restore">Вернуть фильтры здесь</string>
     <string name="speed_on_notice">Speed Mode включён - обновите страницу</string>
     <string name="speed_off_notice">Speed Mode выключен - обновите страницу</string>
+    <string name="adguard_loading">Загружаю фильтр AdGuard DNS…</string>
+    <string name="adguard_ready">Фильтр AdGuard DNS готов</string>
+    <string name="adguard_failed">Не удалось загрузить фильтр AdGuard DNS</string>
     <string name="menu_bookmarks">Закладки</string>
     <string name="nav_bookmark_add">В закладки</string>
     <string name="nav_bookmark_remove">Убрать из закладок</string>
@@ -89,6 +92,8 @@
     <string name="set_lists">Листать списки внутри страницы</string>
     <string name="set_lists_hint">Курсор упёрся в край списка - список едет дальше сам</string>
     <string name="set_speed_hint">Режет рекламу и попандеры, упрощает эффекты и наведение курсора</string>
+    <string name="set_adguard">Фильтр AdGuard DNS</string>
+    <string name="set_adguard_hint">Скачивает список AdGuard DNS и режет рекламу на сайтах</string>
 
     <!-- Язык интерфейса (ADR-058) -->
     <string name="set_lang">Язык</string>

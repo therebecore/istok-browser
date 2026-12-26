@@ -54,10 +54,13 @@
     <string name="menu_speed_title" translatable="false">Speed Mode</string>
     <string name="menu_speed_on">On</string>
     <string name="menu_speed_off">Off</string>
-    <string name="menu_speed_bypass">Without Speed Mode</string>
-    <string name="menu_speed_restore">Use Speed Mode here</string>
+    <string name="menu_speed_bypass">Disable filters here</string>
+    <string name="menu_speed_restore">Enable filters here</string>
     <string name="speed_on_notice">Speed Mode on - reload page to apply</string>
     <string name="speed_off_notice">Speed Mode off - reload page to apply</string>
+    <string name="adguard_loading">Downloading AdGuard DNS filter…</string>
+    <string name="adguard_ready">AdGuard DNS filter is ready</string>
+    <string name="adguard_failed">Could not download AdGuard DNS filter</string>
     <string name="menu_bookmarks">Bookmarks</string>
     <string name="nav_bookmark_add">Add bookmark</string>
     <string name="nav_bookmark_remove">Remove bookmark</string>
@@ -104,6 +107,8 @@
     <string name="set_lists_hint">The pointer reaches the edge of a list and the list keeps going</string>
     <string name="set_speed" translatable="false">Speed Mode</string>
     <string name="set_speed_hint">Blocks ads and popups, trims heavy page effects and pointer hover</string>
+    <string name="set_adguard">AdGuard DNS filter</string>
+    <string name="set_adguard_hint">Downloads the AdGuard DNS list and blocks ads on sites</string>
 
     <!-- Язык интерфейса (ADR-058). Названия языков непереводимы: язык в списке
          называют на нём самом, иначе тот, кому список и нужен, своего не найдёт. -->

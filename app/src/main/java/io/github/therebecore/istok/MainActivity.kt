@@ -432,7 +432,9 @@ class MainActivity : Activity(), ScreenHost {
      */
     override fun onPreferencesChanged() {
         webView?.applyPreferences(this)
-        SpeedMode.sync(this)
+        SpeedMode.sync(this) { msgRes ->
+            runOnUiThread { if (!isDestroyed) showQuietNotice(getString(msgRes)) }
+        }
         syncSpeedUi()
     }
 
@@ -922,7 +924,7 @@ class MainActivity : Activity(), ScreenHost {
         // UNKNOWN в это условие попадает намеренно: чужой документ - тоже уход
         // с нашего экрана.
         if (parseAddress(web?.url).kind != AddressKind.LOCAL) screens?.leftLocalPages()
-        cursor?.suppressMoveHover = SpeedMode.isActiveForHost(currentSiteHost())
+        cursor?.suppressMoveHover = SpeedMode.isSpeedActiveForHost(currentSiteHost())
         updateHomeButton(binding)
         updateBookmarkButton(binding)
         updateAddress()
@@ -1776,12 +1778,13 @@ class MainActivity : Activity(), ScreenHost {
     }
 
     private fun syncSpeedUi() {
-        val on = SpeedMode.isEnabled()
+        val speedOn = SpeedMode.isSpeedEnabled()
+        val anyFilterOn = SpeedMode.isAnyFilterEnabled()
         val host = currentSiteHost()
-        cursor?.suppressMoveHover = SpeedMode.isActiveForHost(host)
-        panel?.menuSpeedValue?.setText(if (on) R.string.menu_speed_on else R.string.menu_speed_off)
+        cursor?.suppressMoveHover = SpeedMode.isSpeedActiveForHost(host)
+        panel?.menuSpeedValue?.setText(if (speedOn) R.string.menu_speed_on else R.string.menu_speed_off)
         val bypassView = panel?.menuSpeedBypass ?: return
-        if (on && host != null) {
+        if (anyFilterOn && host != null) {
             bypassView.setText(
                 if (SpeedMode.isHostBypassed(host)) {
                     R.string.menu_speed_restore
